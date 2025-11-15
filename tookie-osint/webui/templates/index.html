@@ -1,0 +1,296 @@
+<!-- webui/templates/index.html -->
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tookie OSINT Web-UI</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}">
+
+    <script>
+        // Function to toggle dark mode
+        function toggleDarkMode() {
+            document.body.classList.toggle('dark-mode');
+            localStorage.setItem('darkMode', document.body.classList.contains('dark-mode'));
+        }
+        function editConfig() {
+            window.location.href = '{{ url_for("edit_config") }}';  
+        }
+        function redirectToInputDisplay() {
+            window.location.href = '{{ url_for("sitelistgen") }}';
+        }
+        // Restore dark mode preference
+        document.addEventListener('DOMContentLoaded', () => {
+            if (localStorage.getItem('darkMode') === 'true') {
+                document.body.classList.add('dark-mode');
+            }
+        });
+    </script>
+</head>
+<body>
+
+    <!-- Modern Navbar -->
+    <nav class="navbar">
+        <div class="navbar-container">
+            <div class="navbar-brand">
+                <i class="fas fa-fingerprint"></i>
+                <span>Tookie OSINT</span>
+            </div>
+            <div class="navbar-menu">
+                <button class="nav-btn" onclick="editConfig()" title="Edit Configuration">
+                    <i class="fas fa-cog"></i>
+                    <span>Config</span>
+                </button>
+                <button class="nav-btn" onclick="redirectToInputDisplay()" title="Site List Generator">
+                    <i class="fas fa-list"></i>
+                    <span>Sites</span>
+                </button>
+                <button class="nav-btn" onclick="toggleDarkMode()" title="Toggle Dark Mode">
+                    <i class="fas fa-moon"></i>
+                    <span>Theme</span>
+                </button>
+            </div>
+        </div>
+    </nav>
+
+    <div class="main-container">
+        <!-- Left panel -->
+        <div class="left-panel">
+            <div class="search-card">
+                <h2>Start OSINT Scan</h2>
+                <form method="post" id="myForm" onsubmit="return runProgress(event)">
+                    <div class="form-group">
+                        <label for="text_input1">
+                            <i class="fas fa-user"></i> Target Username
+                        </label>
+                        <input class="text_input" type="text" id="text_input1" name="text_input1" placeholder="Enter username...">
+                    </div>
+                    <div class="form-group">
+                        <label for="text_input2">
+                            <i class="fas fa-sliders-h"></i> Options
+                        </label>
+                        <input class="text_input" type="text" id="text_input2" name="text_input2" placeholder="Optional filters...">
+                    </div>
+                    <button type="submit" class="submit-btn">
+                        <i class="fas fa-search"></i> Run Scan
+                    </button>
+                </form>
+            </div>
+        </div>
+
+        <!-- Right panel -->
+        <div class="right-panel">
+
+            <div id="progress-container">
+                <p>Processing... Please Wait...</p>
+                <progress id="progress-bar" max="100"></progress>
+            </div>
+
+            <div id="result-container">
+                <div id="result-toolbar" class="panel">
+                    <div class="toolbar-left">
+                        <button id="clear-results">Clear</button>
+                        <button id="download-csv">Download CSV</button>
+                    </div>
+                    <div class="toolbar-right">
+                        <span id="result-count">0 results</span>
+                    </div>
+                </div>
+
+                <ul id="result-list" class="results-grid" aria-live="polite" aria-relevant="additions"></ul>
+                <p id="result-text"></p>
+            </div>
+        </div>
+    </div>
+</body>
+
+<script>
+async function runProgress(event) {
+    event.preventDefault();
+    const formData = new FormData(document.getElementById('myForm'));
+    document.getElementById("progress-container").style.display = "block";
+    document.getElementById("result-container").style.display = "block";
+
+    try {
+        // Start job
+        const response = await fetch("/", {
+            method: "POST",
+            body: formData,
+        });
+        const resultData = await response.json();
+
+        if (response.ok) {
+            const jobId = resultData.job_id;
+            console.log("Started job:", jobId);
+
+            // Clear previous results
+            document.getElementById("result-list").innerHTML = "";
+
+            // Reset line count for this job
+            window.lastLineCount = 0;
+
+            // Start polling the API
+            pollJob(jobId);
+        } else {
+            console.error("Error from server", resultData);
+        }
+    } catch (error) {
+        console.error("Failed to fetch", error);
+    }
+}
+
+// Function to strip ANSI color codes
+function stripAnsiCodes(str) {
+    return str.replace(/\x1b\[[0-9;]*m/g, '').replace(/\[3[0-9]m/g, '').replace(/\[39m/g, '').replace(/\[0m/g, '');
+}
+
+// Parse a cleaned result line and return structured object
+function parseResultLine(line) {
+    const cleaned = line.trim();
+    // Try to extract a URL
+    const urlMatch = cleaned.match(/(https?:\/\/[\w\-._~:\/?#\[\]@!$&'()*+,;=%]+)/i);
+    const url = urlMatch ? urlMatch[0] : null;
+
+    // Determine status (found / not found) heuristically
+    let status = 'info';
+    if (/\[?\+\]?/.test(cleaned) || /\+\s*https?:\/\//.test(cleaned)) status = 'found';
+    if (/\[?\-\]?/.test(cleaned) || /\-\s*https?:\/\//.test(cleaned)) status = 'notfound';
+
+    return { raw: cleaned, url, status };
+}
+
+function updateResultCount() {
+    const count = document.querySelectorAll('#result-list .result-item').length;
+    document.getElementById('result-count').textContent = `${count} result${count === 1 ? '' : 's'}`;
+}
+
+function createResultElement(item) {
+    const li = document.createElement('li');
+    li.className = 'result-item panel';
+
+    const badge = document.createElement('span');
+    badge.className = `badge ${item.status}`;
+    badge.textContent = item.status === 'found' ? 'Found' : (item.status === 'notfound' ? 'Not found' : 'Info');
+
+    const content = document.createElement('div');
+    content.className = 'result-content';
+
+    if (item.url) {
+        const a = document.createElement('a');
+        a.className = 'result-link';
+        a.href = item.url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = item.url;
+        content.appendChild(a);
+    } else {
+        const span = document.createElement('span');
+        span.textContent = item.raw;
+        content.appendChild(span);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'result-actions';
+    if (item.url) {
+        const copyBtn = document.createElement('button');
+        copyBtn.className = 'copy-btn';
+        copyBtn.type = 'button';
+        copyBtn.textContent = 'Copy';
+        copyBtn.addEventListener('click', () => navigator.clipboard.writeText(item.url));
+        actions.appendChild(copyBtn);
+    }
+
+    li.appendChild(badge);
+    li.appendChild(content);
+    li.appendChild(actions);
+
+    return li;
+}
+
+// Toolbar actions
+document.addEventListener('click', (e) => {
+    if (e.target && e.target.id === 'clear-results') {
+        document.getElementById('result-list').innerHTML = '';
+        updateResultCount();
+    } else if (e.target && e.target.id === 'download-csv') {
+        const items = Array.from(document.querySelectorAll('#result-list .result-item'))
+            .map(li => {
+                const link = li.querySelector('.result-link');
+                return link ? link.href : li.querySelector('.result-content').textContent.trim();
+            });
+        if (items.length === 0) return;
+        const csv = items.map(u => `"${u.replace(/"/g, '""')}"`).join('\n');
+        const blob = new Blob([csv], { type: 'text/csv' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'results.csv';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+    }
+});
+
+async function pollJob(jobId) {
+    try {
+        const response = await fetch(`/api/${jobId}`);
+        const data = await response.json();
+
+        if (response.ok) {
+            // Handle null or undefined result
+            const resultText = data.result || "";
+            const resultsArray = resultText.split("\n").filter(line => line.trim());
+
+            const resultList = document.getElementById("result-list");
+
+            // Only append new lines and render as modern cards
+            for (let i = window.lastLineCount; i < resultsArray.length; i++) {
+                const result = resultsArray[i];
+                // Strip ANSI codes from the result
+                const cleanedResult = stripAnsiCodes(result);
+                const parsed = parseResultLine(cleanedResult);
+
+                // Only show items that have URLs or explicit [+]/[-] markers
+                if (parsed.url || parsed.status === 'found' || parsed.status === 'notfound') {
+                    const el = createResultElement(parsed);
+                    resultList.appendChild(el);
+                }
+            }
+
+            window.lastLineCount = resultsArray.length;
+
+            // Auto-scroll to bottom
+            if (resultList.parentElement) {
+                resultList.parentElement.scrollTop = resultList.parentElement.scrollHeight;
+            }
+
+            updateResultCount();
+
+            // polling until job is done
+            if (!data.done) {
+                setTimeout(() => pollJob(jobId), 1000);
+            } else {
+                document.getElementById("progress-container").style.display = "none";
+                console.log("Job finished:", jobId);
+            }
+        } else {
+            console.error("Polling error:", data);
+            // Retry after a delay even on error
+            if (data.done !== true) {
+                setTimeout(() => pollJob(jobId), 2000);
+            }
+        }
+    } catch (err) {
+        console.error("Failed to poll job", err);
+        // Retry on error
+        setTimeout(() => pollJob(jobId), 2000);
+    }
+}
+
+</script>
+
+
+</html>
